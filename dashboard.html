@@ -78,6 +78,7 @@
     const tagId = urlParams.get('id');
     const isDemo = urlParams.get('demo') === 'true';
     let petState = {}, tagState = {}, settingsState = {};
+    let ownerState = {}; // Ronda 32: datos privados del dueño (colección owners)
     let currentTextType = '', currentTextId = null;
 
     const demoData = {
@@ -132,6 +133,7 @@
     async function initApp() {
       if (isDemo) {
         petState = demoData.pet; tagState = demoData.tag;
+        ownerState = { ownerName: "Carlos Demo", ownerEmail: "carlos@demo.com", ownerWhatsapp: "51987654321", showPublic: true }; // Ronda 32: demo de datos del dueño
         settingsState = { petfindWhatsapp: "51987654321", waSupportMsg: "Hola, quiero soporte.", walletName: "Yape Demo", walletNumber: "999999999", subPrice: "14.90" };
         document.getElementById('supportBtn').href = `https://wa.me/${settingsState.petfindWhatsapp}`;
         document.getElementById('supportBtn').style.display = 'flex';
@@ -144,6 +146,10 @@
         const settingsSnap = await db.collection("settings").doc("payment").get();
         if (petSnap.exists && tagSnap.exists) {
           petState = petSnap.data(); tagState = tagSnap.data();
+          // 🆕 Ronda 32: cargar datos privados del dueño ANTES de renderizar, para
+          // pre-llenar el bloque "Tus datos de contacto". Si el documento aún no
+          // existe (medallas viejas) o no hay permiso, queda vacío sin romper nada.
+          try { const oSnap = await db.collection("owners").doc(tagId).get(); if (oSnap.exists) ownerState = oSnap.data(); } catch (eOwner) { ownerState = {}; }
           if(settingsSnap.exists) settingsState = settingsSnap.data();
           if(!petState.events) petState.events = [];
           if(!petState.prescriptions) petState.prescriptions = [];
@@ -233,6 +239,18 @@
                   <div><label class="block text-xs font-medium mb-1 text-gray-600">Nombre del Vet</label><input type="text" id="vetName" value="${petState.vetName || ''}" placeholder="Ej: Dr. Pérez" class="w-full p-2 border rounded-lg"></div>
                   <div><label class="block text-xs font-medium mb-1 text-gray-600">WhatsApp del Vet</label><div class="flex gap-1"><select id="vetCountry" class="w-1/3 p-2 border rounded-lg"><option value="51" ${vetCountry==='51'?'selected':''}>🇵🇪 +51</option><option value="52" ${vetCountry==='52'?'selected':''}>🇲🇽 +52</option><option value="57" ${vetCountry==='57'?'selected':''}>🇨🇴 +57</option><option value="54" ${vetCountry==='54'?'selected':''}>🇦🇷 +54</option><option value="56" ${vetCountry==='56'?'selected':''}>🇨🇱 +56</option><option value="34" ${vetCountry==='34'?'selected':''}>🇪🇸 +34</option><option value="1" ${vetCountry==='1'?'selected':''}>🇺🇸 +1</option></select><input type="text" id="vetPhone" value="${vetPhone}" placeholder="Número" class="w-2/3 p-2 border rounded-lg"></div></div>
                 </div>
+              </div>
+            </details>
+
+            <!-- 🆕 RONDA 32: DATOS DE CONTACTO DEL DUEÑO (privados, reglas v7) -->
+            <details id="ownerDataDetails" class="bg-blue-50 p-4 rounded-xl border border-blue-200">
+              <summary class="font-bold text-sm text-blue-800 select-none">👤 Tus datos de contacto</summary>
+              <div class="mt-4 space-y-4">
+                <p class="text-xs text-gray-500">🔒 Tu nombre y correo son PRIVADOS: solo ChochePet los ve para darte soporte, garantía y avisos de renovación. Si activas la casilla, tu nombre también aparece en la tarjeta pública que ve quien escanea el QR.</p>
+                <div><label class="block text-xs font-medium mb-1 text-gray-600">Nombre del dueño</label><input type="text" id="ownerName" maxlength="60" value="${esc(ownerState.ownerName || '')}" placeholder="Ej: Carlos Pérez" class="w-full p-2 border rounded-lg"></div>
+                <div class="flex justify-between items-center"><label class="text-xs font-medium text-gray-600">Mostrar mi nombre en la tarjeta pública</label><input type="checkbox" id="ownerNamePublic" class="w-5 h-5 text-blue-600 rounded" ${ownerState.showPublic ? 'checked' : ''}></div>
+                <div><label class="block text-xs font-medium mb-1 text-gray-600">Correo de tu cuenta (no se puede cambiar)</label><input type="text" value="${esc(ownerState.ownerEmail || (auth.currentUser && auth.currentUser.email) || '')}" disabled class="w-full p-2 border rounded-lg bg-slate-100 text-slate-500 text-sm"></div>
+                <button onclick="saveOwnerData()" class="w-full bg-blue-600 text-white py-2.5 rounded-lg font-bold text-sm">💾 Guardar mis datos</button>
               </div>
             </details>
 
@@ -462,6 +480,30 @@
         await db.collection("pets").doc(tagId).update(data); await db.collection("tags").doc(tagId).update({ phone: p }); 
         alert(active ? "¡Perfil guardado!" : "¡Perfil guardado! (Modo Básico: se actualizan solo Foto, Nombre y WhatsApp)"); 
       } catch(e) { const m=(e&&e.message)||''; if((e&&e.code==='permission-denied')||m.indexOf('permission')>=0){ alert('🔒 No se pudo guardar: tu suscripción Premium no consta como activa. Si ya pagaste, escribe a soporte: el administrador debe activar tu medalla desde su panel (botón +30d o 🔧).'); } else { alert('No se pudo guardar: ' + m); } }
+    }
+
+    // ═══════════ 👤 RONDA 32: DATOS DE CONTACTO DEL DUEÑO ═══════════
+    // El dueño completa/edita su nombre y decide si aparece en la tarjeta pública.
+    // Se guarda en owners/{tagId} (colección PRIVADA: solo admin y dueño, reglas v7).
+    // Si la casilla está activada, se copia el nombre a tags.ownerDisplayName (campo
+    // público de la medalla) para que scan.html lo muestre. Esa segunda escritura va
+    // en su propio try/catch: si aún no están las reglas v7, los datos privados igual
+    // se guardan y la visibilidad pública se aplicará después.
+    window.saveOwnerData = async function() {
+      if (isDemo) return alert("Demo: No guardar.");
+      const name = (document.getElementById('ownerName').value || '').trim();
+      const showPub = document.getElementById('ownerNamePublic').checked;
+      if (!name) return alert("Escribe tu nombre para completar tus datos.");
+      const u = auth.currentUser;
+      const data = { ownerName: name, ownerEmail: (u && u.email) || (ownerState.ownerEmail || ''), ownerWhatsapp: (petState.ownerPhone || tagState.phone || ''), ownerId: u ? u.uid : (ownerState.ownerId || ''), showPublic: showPub, source: 'owner', updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+      try {
+        await db.collection("owners").doc(tagId).set(data, { merge: true });
+        ownerState = Object.assign({}, ownerState, { ownerName: name, ownerEmail: data.ownerEmail, ownerWhatsapp: data.ownerWhatsapp, ownerId: data.ownerId, showPublic: showPub });
+        let extra = '';
+        try { await db.collection("tags").doc(tagId).update({ ownerDisplayName: showPub ? name : '' }); extra = showPub ? ' Tu nombre ya aparece en la tarjeta pública.' : ' Tu nombre quedó oculto en la tarjeta pública.'; }
+        catch (ePub) { extra = ' (Aviso: la visibilidad pública del nombre se aplicará cuando el administrador publique las reglas v7.)'; }
+        alert('✅ ¡Tus datos fueron guardados!' + extra);
+      } catch (e) { alert('No se pudo guardar: ' + ((e && e.message) || e)); }
     }
 
     // ═══════════ 🚨 MODO "MASCOTA PERDIDA" ═══════════
