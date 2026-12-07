@@ -236,6 +236,7 @@
       </div>
       <div id="mngBadges" class="flex flex-wrap gap-1 mb-4"></div>
       <div id="mngInfo" class="bg-slate-50 rounded-xl p-3 text-sm space-y-1 mb-4"></div>
+      <div id="mngOwner"></div>
       <div id="mngActions"></div>
     </div>
   </div>
@@ -705,6 +706,10 @@
         </div>
         <button onclick="resetTag('${tagId}')" title="Vuelve la medalla a su estado original: queda Sin reclamar, sin due\u00F1o, sin suscripci\u00F3n y con el perfil borrado. Ideal para pruebas o para reasignar la medalla a otro cliente." class="w-full bg-amber-500 hover:bg-amber-600 text-white px-3 py-2.5 rounded-xl text-sm font-bold mb-1.5">${'\u267B\uFE0F'} Restaurar estado original</button>
         <button onclick="deleteTag('${tagId}')" class="w-full bg-red-600 hover:bg-red-700 text-white px-3 py-2.5 rounded-xl text-sm font-bold">${'\u{1F5D1}'} Eliminar Medalla</button>`;
+      // 🆕 RONDA 32: bloque 👤 Datos del dueño (colección privada owners, reglas v7).
+      // Se pinta primero el placeholder y se llena en cuanto llega la lectura.
+      document.getElementById('mngOwner').innerHTML = '<div class="bg-blue-50 border border-blue-100 rounded-xl p-3 text-sm mb-4 text-blue-700">👤 Consultando datos del dueño…</div>';
+      loadOwnerBlock(tagId);
       const m = document.getElementById('manageModal');
       m.classList.remove('hidden');
       m.classList.add('flex');
@@ -721,6 +726,96 @@
       m.classList.add('hidden');
       m.classList.remove('flex');
       currentManageId = null;
+    }
+
+    // ═══════════ 👤 RONDA 32: DATOS DEL DUEÑO EN GESTIONAR ═══════════
+    // Colección PRIVADA owners/{tagId} (reglas v7): nombre, correo y WhatsApp del
+    // dueño para seguimiento comercial. Solo la leen el admin y el propio dueño;
+    // NUNCA es pública (el correo no puede acabar en la medalla que lee el QR).
+    // Las medallas viejas no tienen estos datos: se completan a mano aquí o cuando
+    // el dueño llene "👤 Tus datos de contacto" en su panel.
+    function esc32(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+    let manageOwnerData = null, manageOwnerTag = null;
+    async function loadOwnerBlock(tagId) {
+      manageOwnerTag = tagId; manageOwnerData = null;
+      let od = null;
+      try { const s = await db.collection("owners").doc(tagId).get(); od = s.exists ? s.data() : null; }
+      catch (e) { od = null; }
+      if (manageOwnerTag !== tagId || currentManageId !== tagId) return; // se cerró o se abrió otra medalla
+      manageOwnerData = od;
+      renderOwnerBlock(tagId);
+    }
+    function renderOwnerBlock(tagId) {
+      const el = document.getElementById('mngOwner');
+      if (!el) return;
+      const od = manageOwnerData;
+      if (!od || (!od.ownerName && !od.ownerEmail && !od.ownerWhatsapp)) {
+        el.innerHTML = `
+          <div class="bg-blue-50 border border-blue-100 rounded-xl p-3 text-sm mb-4">
+            <p class="font-bold text-blue-800 mb-1">👤 Datos del dueño: sin datos aún</p>
+            <p class="text-xs text-gray-500 mb-2">Las medallas vendidas antes de esta actualización no tienen nombre/correo guardados. El dueño puede completarlos desde su panel (sección "👤 Tus datos de contacto") o puedes llenarlos aquí.</p>
+            <button onclick="editOwnerData('${tagId}')" class="bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 rounded-lg text-xs font-bold">✎ Completar datos</button>
+          </div>`;
+        return;
+      }
+      const em = od.ownerEmail || '';
+      const wa = String(od.ownerWhatsapp || '').replace(/[^0-9]/g, '');
+      const fecha = od.updatedAt && od.updatedAt.seconds ? new Date(od.updatedAt.seconds * 1000).toLocaleDateString() : '';
+      const srcTxt = od.source === 'claim' ? 'registro inicial' : od.source === 'owner' ? 'completado por el dueño' : od.source === 'admin' ? 'completado por ti' : '';
+      const emHTML = em ? `<a href="mailto:${esc32(em)}" class="text-blue-600 underline break-all">📧 ${esc32(em)}</a>` : '<span class="text-gray-400">📧 correo no registrado</span>';
+      const waHTML = wa ? `<a href="https://wa.me/${wa}" target="_blank" class="text-green-600 underline">📱 +${wa} (abrir WhatsApp)</a>` : '<span class="text-gray-400">📱 WhatsApp no registrado</span>';
+      el.innerHTML = `
+        <div class="bg-blue-50 border border-blue-100 rounded-xl p-3 text-sm mb-4">
+          <p class="font-bold text-blue-800 mb-1">👤 Datos del dueño${fecha ? ` <span class="text-[11px] text-gray-400 font-normal">· act. ${fecha}${srcTxt ? ' · ' + srcTxt : ''}</span>` : ''}</p>
+          <p><strong>Nombre:</strong> ${esc32(od.ownerName) || '<span class="text-gray-400">-</span>'}</p>
+          <p><strong>Correo:</strong> ${emHTML}</p>
+          <p><strong>WhatsApp:</strong> ${waHTML}</p>
+          <div class="flex gap-1.5 mt-2">
+            <button onclick="editOwnerData('${tagId}')" class="bg-white border border-slate-300 px-2.5 py-1.5 rounded-lg text-xs font-bold text-gray-700 hover:bg-gray-50">✎ Editar</button>
+            ${em ? `<button onclick="recoverOwnerFromManage('${tagId}')" class="bg-white border border-blue-200 px-2.5 py-1.5 rounded-lg text-xs font-bold text-blue-700 hover:bg-blue-50" title="Envía el enlace oficial de recuperación de contraseña al correo guardado">📧 Recuperar acceso</button>` : ''}
+          </div>
+        </div>`;
+    }
+    window.editOwnerData = async function(tagId) {
+      const tag = tagsCache[tagId] || {};
+      const od = manageOwnerData || {};
+      const nom = prompt('👤 Nombre del dueño:', od.ownerName || '');
+      if (nom === null) return;
+      const em = prompt('📧 Correo del dueño (el de su cuenta ChochePet):', od.ownerEmail || '');
+      if (em === null) return;
+      const wa = prompt('📱 WhatsApp del dueño (con país, ej: 51987654321):', od.ownerWhatsapp || '');
+      if (wa === null) return;
+      const nName = nom.trim(), nEm = em.trim(), nWa = wa.replace(/[^0-9]/g, '');
+      if (!nName) return alert('El nombre no puede quedar vacío.');
+      if (nName.length > 60) return alert('El nombre no puede superar 60 caracteres.');
+      if (nEm && (nEm.indexOf('@') < 1 || nEm.length > 120)) return alert('Ese correo no parece válido.');
+      if (nWa.length > 16) return alert('Ese WhatsApp no parece válido (máximo 16 dígitos, con código de país).');
+      if (!confirm('¿Guardar los datos del dueño para la medalla ' + tagId + '?\n\n' + nName + (nEm ? '\n📧 ' + nEm : '') + (nWa ? '\n📱 +' + nWa : '') + '\n\nEstos datos son PRIVADOS: solo tú y el dueño los vemos.')) return;
+      try {
+        const nuevo = { ownerName: nName, ownerEmail: nEm, ownerWhatsapp: nWa, ownerId: tag.ownerId || '', showPublic: !!od.showPublic, source: 'admin', updatedAt: firebase.firestore.FieldValue.serverTimestamp() };
+        await db.collection("owners").doc(tagId).set(nuevo, { merge: true });
+        manageOwnerData = nuevo;
+        renderOwnerBlock(tagId);
+        alert('✅ Datos guardados. Aparecerán cada vez que abras Gestionar en esta medalla.');
+      } catch (e) { alert('No se pudo guardar: ' + friendlyError(e)); }
+    }
+    window.recoverOwnerFromManage = async function(tagId) {
+      const em = (manageOwnerData && manageOwnerData.ownerEmail) || '';
+      if (!em) return alert('Esta medalla no tiene correo guardado. Usa "✎ Editar" para agregarlo primero.');
+      if (!confirm('¿Enviar el correo de recuperación a ' + em + '?\n\nLa medalla y el perfil NO cambian: solo llega el enlace oficial para crear una contraseña nueva.')) return;
+      try {
+        try { await auth.sendPasswordResetEmail(em, { url: location.origin + '/landing.html', handleCodeInApp: false }); }
+        catch (e1) { await auth.sendPasswordResetEmail(em); }
+        alert('✅ Correo enviado a ' + em + '.\n\nDile al dueño: bandeja de entrada (y spam) → enlace → crea contraseña nueva → vuelve a escanear el QR e inicia sesión.\n\nSi le llega "correo no encontrado", ese no es el correo con el que activó su medalla.');
+      } catch(e) {
+        const code = (e && e.code) || '';
+        let msg = (e && e.message) || 'Error desconocido';
+        if (code === 'auth/invalid-email') msg = 'Ese correo no parece válido.';
+        else if (code === 'auth/user-not-found') msg = 'No hay cuenta con ese correo. El dueño se registró con otro correo.';
+        else if (code === 'auth/too-many-requests') msg = 'Demasiados envíos seguidos. Espera unos minutos.';
+        else if (code === 'auth/network-request-failed') msg = 'Problema de conexión. Revisa tu internet.';
+        alert('No se pudo enviar: ' + msg);
+      }
     }
 
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && currentManageId) closeManage(); });
@@ -775,7 +870,7 @@
         closeManage(); listenTags();
       } catch(e) { alert("Error al marcar: " + friendlyError(e)); }
     }
-    window.deleteTag = async function(tagId) { if (!confirm("¿Eliminar la medalla " + tagId + " y su perfil? Esta acción NO se puede deshacer.")) return; try { closeManage(); await db.collection("tags").doc(tagId).delete(); await db.collection("pets").doc(tagId).delete().catch(()=>{}); try { const lostSnap = await db.collection("lostPets").where("tagId", "==", tagId).get(); for (const d of lostSnap.docs) { await db.collection("lostPets").doc(d.id).delete().catch(()=>{}); } } catch(e2) { /* sin aviso o sin permiso: la medalla ya quedó eliminada y el filtro de comunidad.html oculta avisos huérfanos */ } listenTags(); } catch(e) { alert("Error al eliminar: " + friendlyError(e)); } }
+    window.deleteTag = async function(tagId) { if (!confirm("¿Eliminar la medalla " + tagId + " y su perfil? Esta acción NO se puede deshacer.")) return; try { closeManage(); await db.collection("tags").doc(tagId).delete(); await db.collection("pets").doc(tagId).delete().catch(()=>{}); await db.collection("owners").doc(tagId).delete().catch(()=>{}); try { const lostSnap = await db.collection("lostPets").where("tagId", "==", tagId).get(); for (const d of lostSnap.docs) { await db.collection("lostPets").doc(d.id).delete().catch(()=>{}); } } catch(e2) { /* sin aviso o sin permiso: la medalla ya quedó eliminada y el filtro de comunidad.html oculta avisos huérfanos */ } listenTags(); } catch(e) { alert("Error al eliminar: " + friendlyError(e)); } }
 
     // ♻️ RESTAURAR ESTADO ORIGINAL: deja la medalla exactamente como recién generada
     // (createTag: claimed:false, phone:"", vouchers:[]), borrando ownerId, suscripción,
@@ -783,12 +878,13 @@
     // La cuenta de Auth creada al reclamar NO se toca (si ese correo reclama de nuevo,
     // scan.html ya lo maneja con signIn). Úsala para pruebas o reasignar la medalla.
     window.resetTag = async function(tagId) {
-      if (!confirm("♻️ Restaurar la medalla " + tagId + " a su estado original?\n\nQuedará 'Sin reclamar', lista para un nuevo dueño, y se BORRARÁN:\n· El perfil de la mascota (foto, datos, eventos, notas, recetas)\n· El WhatsApp y el ID del dueño\n· La suscripción activa, los recibos de pago y el marcador de paga/promoción\n· El estado del botón de prueba Premium (queda disponible para configurarlo de nuevo)\n· El aviso de mascota perdida (si tiene uno activo)\n\nEsta acción NO se puede deshacer.")) return;
+      if (!confirm("♻️ Restaurar la medalla " + tagId + " a su estado original?\n\nQuedará 'Sin reclamar', lista para un nuevo dueño, y se BORRARÁN:\n· El perfil de la mascota (foto, datos, eventos, notas, recetas)\n· El WhatsApp y el ID del dueño\n· Los datos de contacto del dueño (nombre, correo, WhatsApp de seguimiento)\n· La suscripción activa, los recibos de pago y el marcador de paga/promoción\n· El estado del botón de prueba Premium (queda disponible para configurarlo de nuevo)\n· El aviso de mascota perdida (si tiene uno activo)\n\nEsta acción NO se puede deshacer.")) return;
       try {
         await db.collection("tags").doc(tagId).update({
           claimed: false,
           phone: "",
           ownerId: firebase.firestore.FieldValue.delete(),
+          ownerDisplayName: firebase.firestore.FieldValue.delete(),
           subscriptionExpires: firebase.firestore.FieldValue.delete(),
           paymentStatus: firebase.firestore.FieldValue.delete(),
           subscriptionType: firebase.firestore.FieldValue.delete(),
@@ -798,6 +894,7 @@
         });
       } catch(e) { alert("Error al restaurar la medalla: " + friendlyError(e)); return; }
       try { await db.collection("pets").doc(tagId).delete(); } catch(e) { /* el perfil ya no existía */ }
+      try { await db.collection("owners").doc(tagId).delete(); } catch(e) { /* los datos del dueño ya no existían (Ronda 32, reglas v7) */ }
       try {
         const lostSnap = await db.collection("lostPets").where("tagId", "==", tagId).get();
         for (const d of lostSnap.docs) { await db.collection("lostPets").doc(d.id).delete().catch(()=>{}); }
