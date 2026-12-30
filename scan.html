@@ -34,6 +34,12 @@
     const urlParams = new URLSearchParams(window.location.search);
     const tagId = urlParams.get('id');
     const isDemo = urlParams.get('demo') === 'true';
+    // 🆕 RONDA 33: marcador para stickers NFC. El NFC lleva la misma URL que el QR
+    // PERO con &nfc=1 al final; el QR impreso del empaque NO lo lleva. Así la página
+    // distingue el origen: medalla SIN reclamar abierta por NFC → pantalla de
+    // información (nadie puede activarla por accidente o malicia en un mostrador).
+    // Medalla ya activada: el NFC abre el perfil normal igual que el QR.
+    const isNfcScan = urlParams.get('nfc') === '1';
     let globalSettings = {};
 
     const demoData = {
@@ -74,7 +80,9 @@
         const docSnap = await db.collection("tags").doc(tagId).get();
         if (!docSnap.exists) return document.getElementById('content').innerHTML = "<p class='text-red-400 font-bold'>Medalla de identificación QR no registrada.</p>";
         const tag = docSnap.data();
-        if (!tag.claimed) { renderClaimForm(tagId, tag.message); } 
+        // 🆕 RONDA 33: sin reclamar + abierto por NFC (&nfc=1) → pantalla de info/venta.
+        // Sin &nfc=1 (QR del empaque) → EXACTAMENTE lo mismo que siempre: formulario de activación.
+        if (!tag.claimed) { (isNfcScan ? renderNfc33(tagId) : renderClaimForm(tagId, tag.message)); } 
         else {
           const isActive = tag.subscriptionExpires && expToDate(tag.subscriptionExpires) > new Date();
           const petSnap = await db.collection("pets").doc(tagId).get();
@@ -148,6 +156,30 @@
       if (!wa) return 'landing.html';
       const msg = globalSettings.waSalesMsg || 'Hola ChochePet 🐾 Me gustaría información sobre las medallas de identificación QR.';
       return `https://wa.me/${wa}?text=${encodeURIComponent(msg)}`;
+    }
+
+    // ═══════════ 📳 RONDA 33: PANTALLA NFC PARA MEDALLA SIN ACTIVAR ═══════════
+    // Los stickers NFC llevan scan.html?id=...&nfc=1 (se graban con la app NFC Tools).
+    // Si alguien acerca el celular a una medalla NUEVA (sin reclamar) en un mostrador,
+    // ve esta pantalla y NO el formulario de activación → la medalla no se puede
+    // reclamar por NFC. Solo lectura: NO escribe nada en Firestore.
+    // - Medalla ya activada: el NFC abre el perfil normal (esta pantalla no aplica).
+    // - El QR dentro del empaque sigue siendo el ÚNICO canal de activación.
+    function renderNfc33(tagId) {
+      document.getElementById('content').innerHTML = `
+        <div class="flex justify-center mb-6"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-20 cursor-pointer"></a></div>
+        <div class="bg-slate-800 p-8 rounded-3xl shadow-2xl border border-slate-700 text-center">
+          <div class="text-5xl mb-4">🔒</div>
+          <h1 class="text-2xl font-extrabold text-white mb-2">Medalla aún sin activar</h1>
+          <p class="text-slate-400 text-sm mb-6">Este sticker NFC corresponde a la medalla <b class="text-white font-mono">${escHtml28(tagId)}</b>, que todavía no ha sido activada por su dueño.</p>
+          <div class="bg-blue-500/10 border border-blue-500/30 rounded-xl p-4 text-left mb-6">
+            <p class="text-blue-200 text-sm font-bold mb-1">🛍️ ¿Compraste esta medalla?</p>
+            <p class="text-slate-300 text-sm">Ábrela y escanea el <b class="text-white">código QR</b> que está dentro del empaque: ahí podrás activar el perfil de tu mascota con tus datos en un minuto.</p>
+          </div>
+          <a href="${salesHref()}" target="_blank" class="w-full bg-blue-500 text-white px-6 py-3.5 rounded-xl font-bold text-center block mb-3">🐾 Quiero una medalla ChochePet</a>
+          <a href="landing.html" target="_blank" class="w-full bg-slate-700 text-slate-200 px-6 py-3 rounded-xl font-bold text-center block mb-4">Conoce más sobre ChochePet</a>
+          <p class="text-slate-500 text-xs">¿Ya activaste tu medalla? Usa el QR del empaque y presiona «Acceso Dueño» para entrar a tu panel.</p>
+        </div>`;
     }
 
     function renderClaimForm(tagId, message) {
