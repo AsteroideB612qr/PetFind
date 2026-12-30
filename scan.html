@@ -40,6 +40,13 @@
     // información (nadie puede activarla por accidente o malicia en un mostrador).
     // Medalla ya activada: el NFC abre el perfil normal igual que el QR.
     const isNfcScan = urlParams.get('nfc') === '1';
+    // 🆕 RONDA 38: acceso directo del veterinario (URL marcable). scan.html?id=...&vet=1
+    // abre la puerta del vet sin pasar por la tarjeta pública. El acceso pide SIEMPRE
+    // el celular del vet como confirmación (mismo candado que por el link de la tarjeta).
+    const isVetShortcut = urlParams.get('vet') === '1';
+    // 🆕 RONDA 38: datos de la medalla/pet actual para el Acceso Veterinario.
+    // Solo LECTURA: el vet no escribe nada en Firestore.
+    let currentPet = null, currentTag = null, currentIsActive = false;
     let globalSettings = {};
 
     const demoData = {
@@ -55,7 +62,7 @@
         photoUrl: "https://images.unsplash.com/photo-1633722715537-4e89c6bce2f1?q=80&w=600&auto=format&fit=crop",
         ownerDisplayName: "Carlos Demo",
         showOwnerDemo: true,
-        ownerPhone: "51987654321", events: [{ status: "Pendiente" }]
+        ownerPhone: "51987654321", events: [{ type: "Vacuna", name: "Rabia", date: "2025-03-15", status: "Realizado" }, { type: "Cita Médica", name: "Control anual", date: "2025-11-20", status: "Pendiente" }], prescriptions: [{ id: "rx1", title: "Amoxicilina 250 mg", details: "1 tableta cada 12 horas durante 7 días." }]
       }
     };
 
@@ -74,7 +81,7 @@
 
     async function init() {
       try { const settingsSnap = await db.collection("settings").doc("payment").get(); if (settingsSnap.exists) globalSettings = settingsSnap.data(); } catch (e) {}
-      if (isDemo) { renderPublicProfile(demoData.pet, demoData.pet.ownerPhone, "¡Hola! Encontré a tu mascota:", true, demoData.pet.ownerDisplayName); return; }
+      if (isDemo) { currentPet = demoData.pet; currentTag = { phone: demoData.pet.ownerPhone }; currentIsActive = true; renderPublicProfile(demoData.pet, demoData.pet.ownerPhone, "¡Hola! Encontré a tu mascota:", true, demoData.pet.ownerDisplayName); return; }
       if (!tagId) return document.getElementById('content').innerHTML = "<p class='text-red-400 font-bold'>QR inválido.</p>";
       try {
         const docSnap = await db.collection("tags").doc(tagId).get();
@@ -86,6 +93,11 @@
         else {
           const isActive = tag.subscriptionExpires && expToDate(tag.subscriptionExpires) > new Date();
           const petSnap = await db.collection("pets").doc(tagId).get();
+          // 🆕 RONDA 38: guarda datos para el Acceso Veterinario y atiende el acceso
+          // directo &vet=1. La tarjeta pública normal NO cambia en absoluto.
+          currentTag = tag; currentIsActive = !!isActive;
+          currentPet = petSnap.exists ? petSnap.data() : { name: "Mascota" };
+          if (isVetShortcut) { showVetAccess(); return; }
           if (petSnap.exists) { updatePWA(petSnap.data().name || "ChochePet", petSnap.data().photoUrl); renderPublicProfile(petSnap.data(), petSnap.data().ownerPhone || tag.phone, tag.message, isActive, tag.ownerDisplayName); } 
           else { renderPublicProfile({name: "Mascota"}, tag.phone, tag.message, isActive, tag.ownerDisplayName); }
         }
@@ -125,6 +137,9 @@
       const medHTML = (fullAccess && showMedicalAlerts && pet.medicalAlerts) ?`<div class="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex gap-3"><span class="text-2xl">⚠️</span><div><h3 class="font-bold text-red-400 text-sm">Alerta Médica</h3><p class="text-sm text-red-200">${pet.medicalAlerts}</p></div></div>` : '';
       
       const demoAlert = isDemo ? `<div class="bg-green-500/20 border border-green-500 rounded-xl p-3 text-center mb-4 text-sm text-green-300">🧪 Perfil de Demostración.</div>` : '';
+      // 🆕 RONDA 38: link "Acceso Veterinario" SOLO si el dueño registró un celular
+      // real del vet (9+ dígitos). Medallas sin vet: la tarjeta queda exactamente igual.
+      const vetLinkHTML = vetDigitsOf(pet.vetPhone).length >= 9 ? `<button onclick="showVetAccess()" class="text-slate-600 text-xs underline block mx-auto mt-2">🩺 Acceso Veterinario</button>` : '';
 
       document.getElementById('content').innerHTML = `
         <div class="flex justify-center mb-4"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-16 cursor-pointer hover:opacity-80 transition"></a></div>
@@ -146,7 +161,7 @@
             <a href="${salesHref()}" target="_blank" class="w-full bg-blue-500 text-white px-6 py-3 rounded-xl font-bold text-center block">🐾¡La quiero!</a>
             ${!fullAccess ? `<p class="text-center text-xs text-slate-500">⭐ ¿Eres su dueño? Activa Premium para mostrar la ficha médica completa.</p>` : ''}
             <a href="comunidad.html" target="_blank" class="block text-center text-slate-500 hover:text-slate-300 text-xs underline transition">🗞️ Comunidad ChochePet: News, mascotas perdidas y beneficios</a>
-            <div class="text-center pt-4 border-t border-slate-700"><button onclick="showOwnerLogin()" class="text-slate-600 text-xs underline">🔒 Acceso Dueño</button></div>
+            <div class="text-center pt-4 border-t border-slate-700"><button onclick="showOwnerLogin()" class="text-slate-600 text-xs underline">🔒 Acceso Dueño</button>${vetLinkHTML}</div>
           </div>
         </div>`;
     }
@@ -178,6 +193,128 @@
           <a href="${salesHref()}" target="_blank" class="w-full bg-blue-500 text-white px-6 py-3.5 rounded-xl font-bold text-center block mb-3">🐾 Quiero una medalla ChochePet</a>
           <a href="landing.html" target="_blank" class="w-full bg-slate-700 text-slate-200 px-6 py-3 rounded-xl font-bold text-center block mb-4">Conoce más sobre ChochePet</a>
           <p class="text-slate-500 text-xs">¿Ya activaste tu medalla? Usa el QR del empaque y presiona «Acceso Dueño» para entrar a tu panel.</p>
+        </div>`;
+    }
+
+    // ═══════════ 🩺 RONDA 38: ACCESO VETERINARIO (solo lectura, SOLO Premium) ═══════════
+    // El dueño registra a su vet en el panel ("Datos del Veterinario" → pets.vetName/vetPhone).
+    // El vet entra con SU celular: se comparan solo dígitos y acepta con o sin código de
+    // país (el guardado "51987654321" coincide con "987654321"). Premium activo → historial
+    // de eventos + recetas SOLO LECTURA. Premium vencido → aviso + botón que abre el
+    // WhatsApp del dueño con mensaje prellenado. Las Notas Privadas JAMÁS se muestran aquí.
+    // Cero escrituras en Firestore. La lista "Mis mascotas a cargo" vive SOLO en el
+    // localStorage del teléfono del vet (si la validación falla, la mascota sale de la lista).
+    const VET_LIST_KEY = 'chochepet_vet_cases';
+    function vetDigitsOf(v) { return String(v == null ? '' : v).replace(/[^0-9]/g, ''); }
+    function vetListGet() { try { const l = JSON.parse(localStorage.getItem(VET_LIST_KEY) || '[]'); return Array.isArray(l) ? l : []; } catch (e) { return []; } }
+    function vetListAdd(id, name) { if (!id) return; const l = vetListGet().filter(x => x.id !== id); l.unshift({ id: id, name: name || 'Mascota' }); try { localStorage.setItem(VET_LIST_KEY, JSON.stringify(l.slice(0, 12))); } catch (e) {} }
+    function vetListRemove(id) { if (!id) return; try { localStorage.setItem(VET_LIST_KEY, JSON.stringify(vetListGet().filter(x => x.id !== id))); } catch (e) {} }
+    function vetFmtDate(v) { if (!v) return ''; const d = new Date(v); return isNaN(d.getTime()) ? String(v) : d.toLocaleDateString(); }
+
+    // Puerta del vet: decide entre pantalla "sin vet", login o (por el atajo &vet=1) lo mismo.
+    window.showVetAccess = function() {
+      const ok = vetDigitsOf((currentPet || {}).vetPhone).length >= 9;
+      if (!ok) { renderVetNoVet(); return; }
+      renderVetLogin('');
+    };
+
+    function renderVetNoVet() {
+      document.getElementById('content').innerHTML = `
+        <div class="flex justify-center mb-6"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-20 cursor-pointer"></a></div>
+        <div class="bg-slate-800 p-8 rounded-3xl shadow-2xl border border-slate-700 text-center">
+          <div class="text-5xl mb-4">🩺</div>
+          <h1 class="text-2xl font-extrabold text-white mb-4">Sin veterinario registrado</h1>
+          <p class="text-slate-400 text-sm mb-6">Esta medalla aún no tiene un veterinario registrado. El dueño puede registrar su celular desde su panel ("Datos del Veterinario").</p>
+          <button onclick="location.reload()" class="w-full bg-slate-700 text-slate-200 px-6 py-3 rounded-xl font-bold">Volver</button>
+        </div>`;
+    }
+
+    function renderVetLogin(errMsg) {
+      const lista = vetListGet();
+      const chips = lista.length ? `<div class="bg-slate-700/50 rounded-xl p-4 mb-5 text-left"><p class="text-xs font-bold text-slate-400 uppercase tracking-wide mb-2">Mis mascotas a cargo</p><div class="flex flex-wrap gap-2">${lista.map(x => `<button onclick="vetOpenCase('${escHtml28(x.id)}')" class="bg-slate-700 hover:bg-slate-600 text-slate-200 text-xs font-bold px-3 py-2 rounded-full">🐾 ${escHtml28(x.name)}</button>`).join('')}</div></div>` : '';
+      document.getElementById('content').innerHTML = `
+        <div class="flex justify-center mb-6"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-20 cursor-pointer"></a></div>
+        <div class="bg-slate-800 p-8 rounded-3xl shadow-2xl border border-slate-700">
+          <div class="text-center mb-6"><div class="text-5xl mb-3">🩺</div><h1 class="text-2xl font-extrabold text-white">Acceso Veterinario</h1><p class="text-slate-400 text-sm mt-2">Ingrese el número de celular que el dueño registró para usted.</p></div>
+          ${chips}
+          <div class="space-y-4">
+            <input type="tel" id="vetPhoneIn" inputmode="numeric" autocomplete="tel" placeholder="Su celular (ej: 51987654321)" class="w-full p-4 bg-slate-700 rounded-xl text-center text-lg">
+            ${errMsg ? `<p class="text-red-400 text-sm text-center">${escHtml28(errMsg)}</p>` : ''}
+            <button onclick="vetCheckPhone()" class="w-full bg-emerald-600 px-6 py-4 rounded-xl font-bold">Ver expediente</button>
+            <button onclick="location.reload()" class="w-full text-slate-500 text-sm">Volver a la tarjeta</button>
+          </div>
+        </div>`;
+      const inp = document.getElementById('vetPhoneIn');
+      if (inp) inp.addEventListener('keydown', e => { if (e.key === 'Enter') vetCheckPhone(); });
+    }
+
+    // Atajo de la lista "Mis mascotas a cargo": abre la puerta del vet de esa medalla.
+    window.vetOpenCase = function(id) { window.location.href = 'scan.html?id=' + encodeURIComponent(id) + '&vet=1'; };
+
+    // Confirma identidad (celular) y después el estado Premium decide qué se ve.
+    window.vetCheckPhone = function() {
+      const typed = vetDigitsOf((document.getElementById('vetPhoneIn') || {}).value || '');
+      if (typed.length < 8) return renderVetLogin('Escriba su número de celular completo (con o sin código de país).');
+      const stored = vetDigitsOf((currentPet || {}).vetPhone || '');
+      const match = stored.length >= 9 && (typed === stored || (stored.endsWith(typed) && typed.length >= 8));
+      if (!match) {
+        const wasInList = vetListGet().some(x => x.id === tagId);
+        if (wasInList) vetListRemove(tagId); // el dueño cambió de veterinario: sale de la lista
+        return renderVetLogin('Ese número no corresponde al veterinario registrado en esta medalla.' + (wasInList ? ' (Esta medalla fue quitada de su lista "Mis mascotas a cargo".)' : ''));
+      }
+      vetListAdd(tagId, (currentPet || {}).name || 'Mascota');
+      if (!currentIsActive) { renderVetExpired(); return; }
+      renderVetHistory();
+    };
+
+    // Expediente SOLO LECTURA: datos básicos + alerta médica + eventos + recetas.
+    // SIN notas privadas, SIN botones de edición, SIN escrituras en Firestore.
+    function renderVetHistory() {
+      const p = currentPet || {};
+      const events = Array.isArray(p.events) ? p.events : [];
+      const rx = Array.isArray(p.prescriptions) ? p.prescriptions : [];
+      const chipsHTML = [['🐾', p.species], ['🏷️', p.breed], [p.sex === 'Macho' ? '♂️' : '♀️', p.sex], ['🎂', calculateAge(p.birthDate)], ['⚖️', p.weight], ['🏥', p.sterilized ? 'Esterilizado: ' + p.sterilized : '']].filter(x => x[1]).map(x => `<span class="bg-slate-700 text-slate-200 text-xs font-medium px-3 py-1 rounded-full">${x[0]} ${escHtml28(x[1])}</span>`).join('');
+      const alertHTML = p.medicalAlerts ? `<div class="bg-red-500/10 border border-red-500/30 rounded-xl p-4 flex gap-3"><span class="text-2xl">⚠️</span><div><h3 class="font-bold text-red-400 text-sm">Alerta Médica</h3><p class="text-sm text-red-200">${escHtml28(p.medicalAlerts)}</p></div></div>` : '';
+      const evHTML = events.length ? events.map(ev => `<div class="bg-slate-700/50 rounded-xl p-3 flex justify-between gap-2 items-center"><div><p class="font-bold text-sm text-white">${escHtml28(ev.name || 'Evento')}${ev.type ? ` <span class="text-slate-400 font-normal">· ${escHtml28(ev.type)}</span>` : ''}</p><p class="text-xs text-slate-400">${vetFmtDate(ev.date)}</p></div><span class="text-xs font-bold px-2.5 py-1 rounded-full whitespace-nowrap ${ev.status === 'Realizado' ? 'bg-emerald-500/20 text-emerald-300' : 'bg-yellow-500/20 text-yellow-300'}">${escHtml28(ev.status || '')}</span></div>`).join('') : '';
+      const rxHTML = rx.length ? rx.map(r => `<div class="bg-slate-700/50 rounded-xl p-3"><p class="font-bold text-sm text-white">💊 ${escHtml28(r.title || 'Receta')}</p><p class="text-sm text-slate-300 mt-1 whitespace-pre-wrap">${escHtml28(r.details || '')}</p></div>`).join('') : '';
+      const emptyHTML = (!events.length && !rx.length) ? `<div class="bg-slate-700/50 rounded-xl p-6 text-center"><p class="text-slate-300 text-sm">El expediente aún no tiene registros. El dueño puede agregar eventos y recetas desde su panel.</p></div>` : '';
+      document.getElementById('content').innerHTML = `
+        <div class="flex justify-center mb-4"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-16 cursor-pointer"></a></div>
+        <div class="bg-slate-800 rounded-3xl shadow-2xl overflow-hidden border border-slate-700">
+          <div class="h-20 bg-gradient-to-b from-emerald-600 to-emerald-700"></div>
+          <div class="px-6 pb-6 -mt-10 flex flex-col items-center">
+            ${p.photoUrl ? `<img src="${escHtml28(p.photoUrl)}" class="w-24 h-24 rounded-full object-cover border-4 border-slate-800 shadow-lg mb-2" alt="Mascota">` : `<div class="w-24 h-24 rounded-full bg-slate-700 border-4 border-slate-800 flex items-center justify-center text-4xl mb-2">🐾</div>`}
+            <h1 class="text-2xl font-extrabold text-white text-center">${escHtml28(p.name || 'Mascota')}</h1>
+            <p class="text-emerald-300 text-xs font-bold mt-1">${escHtml28((p.vetName || '') ? 'Bienvenido, ' + p.vetName : 'Acceso Veterinario')} · 🔒 Solo lectura</p>
+            ${chipsHTML ? `<div class="flex flex-wrap justify-center gap-2 mt-3">${chipsHTML}</div>` : ''}
+          </div>
+          <div class="p-6 pt-0 space-y-4">
+            ${alertHTML}
+            ${evHTML ? `<h3 class="font-bold text-slate-400 text-xs uppercase tracking-wide">📅 Historial de eventos</h3><div class="space-y-2">${evHTML}</div>` : ''}
+            ${rxHTML ? `<h3 class="font-bold text-slate-400 text-xs uppercase tracking-wide">💊 Recetas</h3><div class="space-y-2">${rxHTML}</div>` : ''}
+            ${emptyHTML}
+            <p class="text-xs text-slate-500 text-center">ChochePet no se hace responsable por decisiones médicas tomadas por terceros.</p>
+            <button onclick="location.reload()" class="w-full bg-slate-700 text-slate-200 px-6 py-3 rounded-xl font-bold">Volver</button>
+          </div>
+        </div>`;
+    }
+
+    // Premium vencido: el vet NO ve el expediente. Puede notificar al dueño por
+    // WhatsApp con mensaje prellenado (va al WhatsApp Dueño de la medalla).
+    function renderVetExpired() {
+      const p = currentPet || {};
+      const name = p.name || 'la mascota';
+      const ownerPhone = vetDigitsOf((currentTag || {}).phone || '') || vetDigitsOf(p.ownerPhone || '');
+      const msg = 'Hola, soy el veterinario de ' + name + ' 🐾. Para poder consultar su historial médico en ChochePet necesito que la suscripción Premium esté activa. ¿Podrías activarla o renovarla? ¡Gracias!';
+      const waBtn = ownerPhone ? `<a href="https://wa.me/${ownerPhone}?text=${encodeURIComponent(msg)}" target="_blank" class="w-full bg-green-500 text-white px-6 py-3.5 rounded-xl font-bold text-center block mb-3">📲 Notificar al dueño por WhatsApp</a>` : '';
+      document.getElementById('content').innerHTML = `
+        <div class="flex justify-center mb-6"><a href="landing.html" target="_blank"><img src="logo.png" alt="ChochePet" class="h-20 cursor-pointer"></a></div>
+        <div class="bg-slate-800 p-8 rounded-3xl shadow-2xl border border-slate-700 text-center">
+          <div class="text-5xl mb-4">⭐</div>
+          <h1 class="text-2xl font-extrabold text-white mb-3">Suscripción Premium inactiva</h1>
+          <p class="text-slate-300 text-sm mb-6">Para ver el historial médico de <b class="text-white">${escHtml28(name)}</b>, la medalla necesita su suscripción Premium activa. El dueño puede activarla o renovarla desde su panel.</p>
+          ${waBtn}
+          <button onclick="location.reload()" class="w-full bg-slate-700 text-slate-200 px-6 py-3 rounded-xl font-bold">Volver</button>
         </div>`;
     }
 
